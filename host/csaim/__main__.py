@@ -139,6 +139,8 @@ def parse_args(argv=None):
     ap.add_argument("--rebuild-assets", action="store_true", help="forca reconstrucao do cache dos assets")
     ap.add_argument("--team", choices=TEAMS, default=None, help="time alvo: all (padrao), ct ou t")
     ap.add_argument("--aim", choices=("chest", "head"), default=None, help="hitbox/keypoint alvo: chest (padrao) ou head")
+    ap.add_argument("--priority", choices=("nearest", "crosshair"), default=None,
+                    help="prioridade de alvo: nearest (padrao: mais proximo do jogador) ou crosshair (mais perto da mira)")
     ap.add_argument("--aim-bias", type=float, default=None, help="override manual da altura na caixa (0=topo, 1=base)")
     ap.add_argument("--thresh", type=float, default=None, help="limiar de probabilidade MLP 0..1 no modo hog (padrao: 0.72)")
     ap.add_argument("--no-upper", action="store_true", help="desliga o template de tronco/agachado (mais FPS)")
@@ -221,6 +223,8 @@ def build_config(a) -> CSConfig:
         cfg.team = a.team
     if a.aim is not None:
         cfg.aim_mode = a.aim
+    if a.priority is not None:
+        cfg.priority = a.priority
     if a.aim_bias is not None:
         cfg.aim_bias_override = a.aim_bias
     if a.thresh is not None:

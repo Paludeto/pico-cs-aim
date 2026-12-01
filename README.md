@@ -134,6 +134,8 @@ A partir de `host/`:
 ..\.venv\Scripts\python.exe -m csaim --port COM5 --source engine --team ct --aim chest --plant-gain 0.551 --latency 2 --kp 0.06 --deadband 3
 ```
 
+Por padrão, o `csaim` prioriza **alvos mais próximos do jogador** (`--priority nearest` — distância 3D real no modo `engine` e altura aparente da caixa no modo `vision`). Para priorizar o alvo mais próximo do centro da mira, passe `--priority crosshair`.
+
 ---
 
 ## Controles Rápidos

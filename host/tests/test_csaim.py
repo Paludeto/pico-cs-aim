@@ -128,6 +128,28 @@ def test_engine_packet_and_projection():
     Cfg.team = "t"                                     # gign e CT -> rejeitado
     assert det.detect(None, (W / 2, H / 2)) is None
 
+    # Priorizacao por proximidade 3D ao jogador (nearest) vs proximidade da mira (crosshair)
+    far_center = E.PLR.pack(2, E.F_CURRENT | E.F_VIS_HEAD | E.F_VIS_CHEST, 3, 3,
+                            0.0, 900.0, 38.0, 19, 4, 0, b"gign")       # longe (900u), no centro exato da mira
+    near_side = E.PLR.pack(3, E.F_CURRENT | E.F_VIS_HEAD | E.F_VIS_CHEST, 3, 3,
+                           80.0, 220.0, 38.0, 19, 4, 0, b"sas")        # muito mais perto (234u), deslocado p/ direita
+    p2 = E.parse_packet(hdr + far_center + near_side)
+    det.pkt = p2
+    Cfg.team = "ct"
+    Cfg.priority = "nearest"
+    det._lock_idx = None
+    aim_near = det.detect(None, (W / 2, H / 2))
+    assert aim_near is not None and det._lock_idx == 3, f"esperava alvo mais proximo (#3), obteve #{det._lock_idx}"
+    # Mesmo travado no longe (#2), troca p/ #3 porque 234 < 0.75 * 900
+    det._lock_idx = 2
+    det.detect(None, (W / 2, H / 2))
+    assert det._lock_idx == 3
+    # No modo crosshair, escolhe o mais perto da mira (#2)
+    Cfg.priority = "crosshair"
+    det._lock_idx = None
+    det.detect(None, (W / 2, H / 2))
+    assert det._lock_idx == 2
+
 
 def test_ident_engine_recovers_gain_and_latency():
     """A analise do ident_engine recupera k e L conhecidos de dados sinteticos."""

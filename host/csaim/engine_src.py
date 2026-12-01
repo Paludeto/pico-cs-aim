@@ -84,11 +84,11 @@ def parse_packet(data: bytes):
 
 
 class Target:
-    __slots__ = ("index", "aim", "team", "model", "dist_px", "visible", "bbox", "score", "kind", "motion")
+    __slots__ = ("index", "aim", "team", "model", "dist_px", "dist_3d", "visible", "bbox", "score", "kind", "motion")
 
-    def __init__(self, index, aim, team, model, dist_px, visible, bbox):
+    def __init__(self, index, aim, team, model, dist_px, dist_3d, visible, bbox):
         self.index, self.aim, self.team, self.model = index, aim, team, model
-        self.dist_px, self.visible, self.bbox = dist_px, visible, bbox
+        self.dist_px, self.dist_3d, self.visible, self.bbox = dist_px, dist_3d, visible, bbox
         self.score, self.kind, self.motion = 1.0, team, 0.0
 
 
@@ -176,7 +176,9 @@ class EngineDetector:
                 bbox = (aim[0] - hh * 0.25, top[1], hh * 0.5, hh)
             visible = bool(fl & (F_VIS_HEAD if self.cfg.aim_mode == "head" else F_VIS_CHEST))
             dist = math.hypot(aim[0] - cx, aim[1] - cy)
-            tg = Target(pl["index"], aim, team, pl["model"], dist, visible, bbox)
+            vx, vy, vz = p["vieworg"]
+            dist_3d = math.sqrt((ox - vx) ** 2 + (oy - vy) ** 2 + (oz - vz) ** 2)
+            tg = Target(pl["index"], aim, team, pl["model"], dist, dist_3d, visible, bbox)
             if self.cfg.team != "all" and team != self.cfg.team:
                 rejected.append((bbox, team.upper(), 1.0) if bbox else None)
                 continue
@@ -188,11 +190,20 @@ class EngineDetector:
             cands.append(tg)
         self.dbg_cands = cands
         self.dbg_rejected = [r for r in rejected if r]
+        prio = getattr(self.cfg, "priority", "nearest")
+        key_fn = (lambda c: c.dist_3d) if prio == "nearest" else (lambda c: c.dist_px)
         best = None
         if self._lock_idx is not None:
-            best = next((c for c in cands if c.index == self._lock_idx), None)
+            locked = next((c for c in cands if c.index == self._lock_idx), None)
+            if locked is not None:
+                best = locked
+                # Em modo nearest, troca o lock se outro alvo visivel estiver bem mais proximo (<75%)
+                if prio == "nearest" and cands:
+                    closest = min(cands, key=lambda c: c.dist_3d)
+                    if closest.index != locked.index and closest.dist_3d < locked.dist_3d * 0.75:
+                        best = closest
         if best is None and cands:
-            best = min(cands, key=lambda c: c.dist_px)
+            best = min(cands, key=key_fn)
         self._lock_idx = best.index if best else None
         self.dbg_last_ms = (time.perf_counter() - t0) * 1000.0
         if best is None:

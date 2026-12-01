@@ -48,6 +48,9 @@ class CSConfig:
         if self.aim_mode not in ("chest", "head"):
             self.aim_mode = "chest"
         self.aim_bias_override = kw.get("aim_bias_override", None) # float ou None (usa hitbox .mdl)
+        self.priority = str(kw.get("priority", "nearest")).lower() # "nearest" (mais perto do jogador) | "crosshair"
+        if self.priority not in ("nearest", "crosshair"):
+            self.priority = "nearest"
         self.assets_dir = str(kw.get("assets_dir", ""))
 
         # Backend de deteccao: "auto" (usa YOLO em GPU se instalado, senao HOG+MLP), "yolo" ou "hog"
@@ -90,7 +93,7 @@ class CSConfig:
     def to_dict(self):
         return {k: getattr(self, k) for k in (
             "detector", "yolo_model", "yolo_imgsz", "yolo_conf", "yolo_sustain_conf", "team_thresh",
-            "team", "aim_mode", "aim_bias_override", "assets_dir",
+            "team", "aim_mode", "aim_bias_override", "priority", "assets_dir",
             "score_thresh", "sustain_thresh", "use_upper",
             "use_motion", "motion_thresh", "motion_boost",
             "mask_hud", "left_hand", "online_bg",
@@ -578,7 +581,13 @@ class CSDetector:
             if c.score < min_needed:
                 continue
             kept_cands.append(c)
-            rank = c.score - 0.55 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
+            if self.cfg.priority == "nearest":
+                # Altura aparente da caixa ~ 1 / distancia 3D do jogador
+                bw, bh = c.bbox[2], c.bbox[3]
+                eff_h = (bh * 1.45 if (bh / max(1.0, bw)) < 1.55 else bh) / max(1.0, h_img)
+                rank = 2.2 * eff_h + 0.45 * c.score - 0.15 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
+            else:
+                rank = c.score - 0.55 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
             c.rank = rank
             if rank > best_rank:
                 best = c

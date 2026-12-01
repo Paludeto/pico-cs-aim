@@ -319,7 +319,13 @@ class YOLOCSDetector:
 
             c = Candidate(aim, bbox, conf, pred_team, p_ct_f)
             c.raw_score = conf
-            rank = conf - 0.65 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
+            if self.cfg.priority == "nearest":
+                # Em perspectiva, altura aparente do bot na tela e inversamente proporcional a distancia 3D
+                bw_c, bh_c = bbox[2], bbox[3]
+                eff_h = (bh_c * 1.45 if (bh_c / max(1.0, bw_c)) < 1.55 else bh_c) / max(1.0, h_img)
+                rank = 2.2 * eff_h + 0.45 * conf - 0.15 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
+            else:
+                rank = conf - 0.65 * (dist / diag) + (self.cfg.lock_bonus if near_lock else 0.0)
             c.rank = rank
             cands.append(c)
             if rank > best_rank:
