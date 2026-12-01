@@ -1,0 +1,232 @@
+diff --git a/engine/client/cl_aimexport.c b/engine/client/cl_aimexport.c
+new file mode 100644
+index 00000000..86c2a2b8
+--- /dev/null
++++ b/engine/client/cl_aimexport.c
+@@ -0,0 +1,175 @@
++/*
++cl_aimexport.c - exporta, por UDP local, o estado de visao do quadro renderizado
++                 (origem/angulos/FOV da camera + jogadores) para o rastreador
++                 pico-aim (host/csaim_engine). Desligado por padrao.
++
++Somente para esta build local/offline: nada e lido de outro processo; o
++proprio motor envia para 127.0.0.1 o que acabou de desenhar.
++
++  cl_aimexport 1            liga
++  cl_aimexport_port 27099   porta UDP de destino (127.0.0.1)
++*/
++
++#include "common.h"
++#include "client.h"
++#include "net_ws_private.h"
++#include "pm_defs.h"
++
++#define AIMX_VERSION     1
++#define AIMX_MAX_PLAYERS 32
++
++// offsets (unidades do mundo) a partir da origem (centro do hull) usados no
++// teste de linha de visada; o host recebe a origem crua e aplica os seus.
++#define AIMX_HEAD_STAND  26.0f
++#define AIMX_HEAD_DUCK   14.0f
++#define AIMX_CHEST_STAND 10.0f
++#define AIMX_CHEST_DUCK   4.0f
++
++enum
++{
++	AIMX_F_CURRENT = BIT( 0 ), // veio no ultimo pacote do servidor (esta no PVS)
++	AIMX_F_VIS_HEAD = BIT( 1 ),
++	AIMX_F_VIS_CHEST = BIT( 2 ),
++	AIMX_F_DUCK = BIT( 3 ),
++	AIMX_F_NODRAW = BIT( 4 ),
++};
++
++#pragma pack( push, 1 )
++typedef struct
++{
++	char     magic[4];       // "AIMX"
++	uint16_t version;
++	uint16_t count;
++	uint32_t seq;
++	float    time;           // cl.time
++	float    vieworg[3];
++	float    viewangles[3];  // pitch (positivo = baixo), yaw, roll
++	float    fov_x, fov_y;
++	int16_t  vp_w, vp_h;
++	uint8_t  local_index;    // entidade do jogador local (1..maxclients)
++	uint8_t  maxclients;
++	uint8_t  pad[2];
++} aimx_header_t;
++
++typedef struct
++{
++	uint8_t  index;
++	uint8_t  flags;
++	uint8_t  solid;
++	uint8_t  movetype;
++	float    origin[3];
++	int16_t  sequence;
++	int16_t  gaitsequence;
++	uint32_t effects;
++	char     model[16];      // ex.: "gign", "leet" (time e decidido no host)
++} aimx_player_t;
++#pragma pack( pop )
++
++static CVAR_DEFINE_AUTO( cl_aimexport, "0", 0, "export view + players over local UDP for the pico-aim tracker" );
++static CVAR_DEFINE_AUTO( cl_aimexport_port, "27099", 0, "UDP port on 127.0.0.1 for cl_aimexport" );
++
++static SOCKET aimx_sock = INVALID_SOCKET;
++static uint32_t aimx_seq;
++
++void CL_AimExport_Init( void )
++{
++	Cvar_RegisterVariable( &cl_aimexport );
++	Cvar_RegisterVariable( &cl_aimexport_port );
++}
++
++void CL_AimExport_Shutdown( void )
++{
++	if( aimx_sock != INVALID_SOCKET )
++	{
++		closesocket( aimx_sock );
++		aimx_sock = INVALID_SOCKET;
++	}
++}
++
++static qboolean CL_AimExport_Visible( const vec3_t from, const vec3_t origin, float dz )
++{
++	vec3_t start, end;
++	pmtrace_t tr;
++
++	VectorCopy( from, start );
++	VectorCopy( origin, end );
++	end[2] += dz;
++	tr = CL_TraceLine( start, end, PM_WORLD_ONLY );
++	return !tr.allsolid && tr.fraction >= 0.99f;
++}
++
++void CL_AimExport_Frame( const ref_viewpass_t *rvp )
++{
++	byte buf[sizeof( aimx_header_t ) + sizeof( aimx_player_t ) * AIMX_MAX_PLAYERS];
++	aimx_header_t *hdr = (aimx_header_t *)buf;
++	aimx_player_t *pl = (aimx_player_t *)( buf + sizeof( aimx_header_t ));
++	struct sockaddr_in to;
++	int i, count = 0, maxcl;
++
++	if( !cl_aimexport.value || cls.state != ca_active || !clgame.entities || !clgame.pmove )
++		return;
++
++	if( aimx_sock == INVALID_SOCKET )
++	{
++		u_long nb = 1;
++		aimx_sock = socket( AF_INET, SOCK_DGRAM, IPPROTO_UDP );
++		if( aimx_sock == INVALID_SOCKET )
++			return;
++		ioctlsocket( aimx_sock, FIONBIO, &nb );
++	}
++
++	maxcl = Q_min( cl.maxclients, AIMX_MAX_PLAYERS );
++	memset( hdr, 0, sizeof( *hdr ));
++	memcpy( hdr->magic, "AIMX", 4 );
++	hdr->version = AIMX_VERSION;
++	hdr->seq = ++aimx_seq;
++	hdr->time = (float)cl.time;
++	VectorCopy( rvp->vieworigin, hdr->vieworg );
++	VectorCopy( rvp->viewangles, hdr->viewangles );
++	hdr->fov_x = rvp->fov_x;
++	hdr->fov_y = rvp->fov_y;
++	hdr->vp_w = (int16_t)rvp->viewport[2];
++	hdr->vp_h = (int16_t)rvp->viewport[3];
++	hdr->local_index = (uint8_t)( cl.playernum + 1 );
++	hdr->maxclients = (uint8_t)maxcl;
++
++	for( i = 1; i <= maxcl; i++ )
++	{
++		cl_entity_t *ent = CL_GetEntityByIndex( i );
++		aimx_player_t *p;
++		qboolean duck;
++
++		if( !ent || i == cl.playernum + 1 || !ent->model || !ent->player )
++			continue;
++
++		p = &pl[count++];
++		memset( p, 0, sizeof( *p ));
++		p->index = (uint8_t)i;
++		duck = ( ent->curstate.usehull == 1 );
++		if( ent->curstate.messagenum == cl.parsecount )
++			p->flags |= AIMX_F_CURRENT;
++		if( duck )
++			p->flags |= AIMX_F_DUCK;
++		if( FBitSet( ent->curstate.effects, EF_NODRAW ))
++			p->flags |= AIMX_F_NODRAW;
++		if( CL_AimExport_Visible( rvp->vieworigin, ent->origin, duck ? AIMX_HEAD_DUCK : AIMX_HEAD_STAND ))
++			p->flags |= AIMX_F_VIS_HEAD;
++		if( CL_AimExport_Visible( rvp->vieworigin, ent->origin, duck ? AIMX_CHEST_DUCK : AIMX_CHEST_STAND ))
++			p->flags |= AIMX_F_VIS_CHEST;
++		p->solid = (uint8_t)ent->curstate.solid;
++		p->movetype = (uint8_t)ent->curstate.movetype;
++		VectorCopy( ent->origin, p->origin );
++		p->sequence = (int16_t)ent->curstate.sequence;
++		p->gaitsequence = (int16_t)ent->curstate.gaitsequence;
++		p->effects = (uint32_t)ent->curstate.effects;
++		Q_strncpy( p->model, cl.players[i - 1].model, sizeof( p->model ));
++	}
++	hdr->count = (uint16_t)count;
++
++	memset( &to, 0, sizeof( to ));
++	to.sin_family = AF_INET;
++	to.sin_port = htons( (unsigned short)cl_aimexport_port.value );
++	to.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++	sendto( aimx_sock, (const char *)buf, (int)( sizeof( *hdr ) + sizeof( *pl ) * count ), 0,
++		(struct sockaddr *)&to, sizeof( to ));
++}
+diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
+index 86a19cf9..13c63acd 100644
+--- a/engine/client/cl_main.c
++++ b/engine/client/cl_main.c
+@@ -4110,6 +4110,7 @@ void CL_Init( void )
+ 		return; // nothing running on the client
+ 
+ 	CL_InitLocal();
++	CL_AimExport_Init();
+ 
+ 	VID_Init();	// init video
+ 
+@@ -4159,6 +4160,7 @@ void CL_Shutdown( void )
+ 	SCR_Shutdown ();
+ 	CL_UnloadProgs ();
+ 	SteamBroker_Shutdown();
++	CL_AimExport_Shutdown();
+ 	cls.initialized = false;
+ 
+ 	VGui_Shutdown();
+diff --git a/engine/client/cl_view.c b/engine/client/cl_view.c
+index b428096c..dcef82d3 100644
+--- a/engine/client/cl_view.c
++++ b/engine/client/cl_view.c
+@@ -414,6 +414,8 @@ void V_RenderView( void )
+ 			clgame.viewent.curstate.animtime = cl.local.weaponstarttime;
+ 
+ 		V_GetRefParams( &rp, &rvp );
++		if( viewnum == 0 )
++			CL_AimExport_Frame( &rvp ); // pico-aim: exporta a camera exata deste quadro
+ 		V_RefApplyOverview( &rvp );
+ 		V_ApplyRefUnderwater( &rvp );
+ 
+diff --git a/engine/client/client.h b/engine/client/client.h
+index ad21505b..0dbb55fb 100644
+--- a/engine/client/client.h
++++ b/engine/client/client.h
+@@ -1038,6 +1038,13 @@ pmtrace_t CL_TraceLine( vec3_t start, vec3_t end, int flags );
+ void CL_MoveSpectatorCamera( void );
+ void CL_SetLastUpdate( void );
+ void CL_RedoPrediction( void );
++
++//
++// cl_aimexport.c
++//
++void CL_AimExport_Init( void );
++void CL_AimExport_Shutdown( void );
++void CL_AimExport_Frame( const ref_viewpass_t *rvp );
+ void CL_PushPMStates( void );
+ void CL_PopPMStates( void );
+ void CL_SetUpPlayerPrediction( int dopred, int bIncludeLocalClient );

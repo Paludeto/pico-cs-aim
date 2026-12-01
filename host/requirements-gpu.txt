@@ -1,0 +1,4 @@
+# Dependencias opcionais para deteccao por visao em GPU (YOLO11 + CUDA)
+# Instale primeiro o PyTorch CUDA adequado a sua GPU NVIDIA:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+ultralytics>=8.3

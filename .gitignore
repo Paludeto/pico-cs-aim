@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+firmware/build/
+host/csaim/.cache/
+host/*.csv
+host/*.json
+host/*.png
+*.log
+.vscode/
+.claude/
